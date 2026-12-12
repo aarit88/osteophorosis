@@ -1,4 +1,5 @@
 import type {
+  AnalyzeResponse,
   BonePathologyClass,
   ClassProbabilities,
   ModalityType,
@@ -230,4 +231,292 @@ export function sortProbabilitiesDescending(
       probability,
       profile: getPathologyProfile(id),
     }));
+}
+
+export interface HealthyReferenceAsset {
+  modality: ModalityType;
+  imagePath: string;
+  title: string;
+  anatomy: string;
+  baselineFractureRange: string;
+  baselineNote: string;
+}
+
+export const HEALTHY_REFERENCE_ASSETS: Record<ModalityType, HealthyReferenceAsset> = {
+  xray: {
+    modality: 'xray',
+    imagePath: '/demo/healthy-xray-ref.png',
+    title: 'Healthy Bone Control Reference (X-ray)',
+    anatomy: 'Normal Femur & Knee · Planar Radiograph',
+    baselineFractureRange: '6–22% (Low)',
+    baselineNote: 'Uniform bright cortical walls, clear medullary canal, and ordered primary trabecular lattice with zero focal lucency or cortical breach.',
+  },
+  ct: {
+    modality: 'ct',
+    imagePath: '/demo/healthy-ct-ref.png',
+    title: 'Healthy Bone Control Reference (CT Bone Window)',
+    anatomy: 'Normal Hip & Proximal Femur · Axial/Coronal CT',
+    baselineFractureRange: '6–22% (Low)',
+    baselineNote: 'Dense continuous white cortical rim with homogeneous trabecular attenuation and sharp endosteal boundaries.',
+  },
+  mri: {
+    modality: 'mri',
+    imagePath: '/demo/healthy-mri-ref.png',
+    title: 'Healthy Bone Control Reference (MRI T1 Marrow)',
+    anatomy: 'Normal Femoral Shaft · T1-Weighted MRI',
+    baselineFractureRange: '6–22% (Low)',
+    baselineNote: 'Intact low-signal cortical rim enclosing uniform physiological marrow signal without marrow edema or infiltrative replacement.',
+  },
+  bone_scan: {
+    modality: 'bone_scan',
+    imagePath: '/demo/healthy-bone-scan-ref.png',
+    title: 'Healthy Bone Control Reference (Tc-99m Bone Scan)',
+    anatomy: 'Normal Whole-Body Skeleton · Scintigraphy',
+    baselineFractureRange: '6–22% (Low)',
+    baselineNote: 'Symmetric low-intensity physiological radiotracer uptake across axial and appendicular bones with no focal osteoblastic hotspots.',
+  },
+};
+
+export function getHealthyReferenceAsset(modality: ModalityType): HealthyReferenceAsset {
+  return HEALTHY_REFERENCE_ASSETS[modality] || HEALTHY_REFERENCE_ASSETS.xray;
+}
+
+export type HealthyDeltaSeverity = 'major' | 'minor' | 'aligned';
+
+export interface HealthyStructuralComparisonItem {
+  dimension: string;
+  severity: HealthyDeltaSeverity;
+  severityLabel: string;
+  uploadedFinding: string;
+  healthyExpectation: string;
+  theoreticalMechanism: string;
+}
+
+export interface HealthyComparisonInsights {
+  referenceAsset: HealthyReferenceAsset;
+  overallDeltaSeverity: HealthyDeltaSeverity;
+  overallDeltaLabel: string;
+  healthyProbabilityPercent: number;
+  fractureBaselineDeltaPercent: number;
+  theoreticalOverview: string;
+  structuralChanges: HealthyStructuralComparisonItem[];
+}
+
+export function buildHealthyComparisonInsights(result: AnalyzeResponse): HealthyComparisonInsights {
+  const topClass = result.prediction.topClass;
+  const healthyProb = Number.isFinite(result.prediction.probabilities?.healthy)
+    ? result.prediction.probabilities.healthy
+    : 0;
+  const healthyProbabilityPercent = Math.round(healthyProb * 1000) / 10;
+  const fracturePercent = Number.isFinite(result.fractureRisk?.percent) ? result.fractureRisk.percent : 0;
+  const healthyBaselineMid = 14;
+  const fractureBaselineDeltaPercent = Math.round(fracturePercent - healthyBaselineMid);
+  const referenceAsset = getHealthyReferenceAsset(result.modality);
+  const topShap = result.shap?.[0];
+
+  const radiomicSeverity: HealthyDeltaSeverity =
+    topClass === 'healthy' && healthyProb >= 0.7
+      ? 'aligned'
+      : (topShap && Math.abs(topShap.value) >= 0.3) || healthyProb < 0.35
+      ? 'major'
+      : 'minor';
+
+  const fractureSeverity: HealthyDeltaSeverity =
+    fracturePercent >= 60 ? 'major' : fracturePercent >= 25 ? 'minor' : 'aligned';
+
+  if (topClass === 'metastasis') {
+    return {
+      referenceAsset,
+      overallDeltaSeverity: 'major',
+      overallDeltaLabel: 'Major Structural & Cortical Deviation',
+      healthyProbabilityPercent,
+      fractureBaselineDeltaPercent,
+      theoreticalOverview:
+        `Compared with the healthy ${getModalitySpec(result.modality).shortLabel} reference, the scan exhibits major focal structural disruption typical of osteolytic or mixed skeletal invasion. Whereas healthy bone preserves a continuous dense cortical wall and uniform trabecular load paths, metastatic marrow infiltration accelerates localized osteoclast-mediated resorption—raising the Fracture Index to ${fracturePercent}% (${fractureBaselineDeltaPercent >= 0 ? `+${fractureBaselineDeltaPercent}` : fractureBaselineDeltaPercent}% vs. healthy baseline).`,
+      structuralChanges: [
+        {
+          dimension: 'Cortical Margin & Continuity',
+          severity: 'major',
+          severityLabel: 'Major Change',
+          uploadedFinding: 'Focal cortical thinning, endosteal scalloping, or localized cortical breach along the lesion margin.',
+          healthyExpectation: 'Continuous, uniform-thickness dense cortical wall with smooth endosteal and periosteal borders.',
+          theoreticalMechanism: 'Tumor-secreted parathyroid hormone-related protein (PTHrP) & RANKL signaling activate focal osteoclastic erosion of load-bearing cortical bone.',
+        },
+        {
+          dimension: 'Trabecular Matrix & Marrow',
+          severity: 'major',
+          severityLabel: 'Major Change',
+          uploadedFinding: 'Permeative or moth-eaten radiolucent zones replacing ordered cancellous architecture.',
+          healthyExpectation: 'Organized primary compressive and tensile trabecular latticework with uniform marrow signal.',
+          theoreticalMechanism: 'Uncoupled osteoblast–osteoclast remodeling creates asymmetric trabecular voids that cannot redistribute axial compressive forces.',
+        },
+        {
+          dimension: 'Radiomic Contrast & Density',
+          severity: radiomicSeverity,
+          severityLabel: radiomicSeverity === 'major' ? 'Major Shift' : 'Minor Shift',
+          uploadedFinding: topShap
+            ? `Primary driver ${topShap.name} (${topShap.value >= 0 ? `+${topShap.value}` : topShap.value}); Healthy class score ${healthyProbabilityPercent}%.`
+            : `Elevated focal textural heterogeneity; Healthy class score ${healthyProbabilityPercent}%.`,
+          healthyExpectation: 'Low spatial heterogeneity (GLCM Contrast) with high, steady Bone Volume Fraction across regions of interest.',
+          theoreticalMechanism: 'Sharp boundary transitions between destroyed bone and adjacent normal matrix amplify gray-level contrast and texture entropy.',
+        },
+        {
+          dimension: 'Pathologic Fracture Parameter',
+          severity: fractureSeverity,
+          severityLabel: fractureSeverity === 'major' ? 'Major Risk Elevation' : 'Minor Risk Elevation',
+          uploadedFinding: `${fracturePercent}% Fracture Index (${result.fractureRisk.level.toUpperCase()} vulnerability).`,
+          healthyExpectation: `${referenceAsset.baselineFractureRange} baseline structural vulnerability.`,
+          theoreticalMechanism: 'Cortical breach disproportionately reduces cross-sectional moment of inertia (I_xx / J), sharply lowering torsional and bending failure thresholds.',
+        },
+      ],
+    };
+  }
+
+  if (topClass === 'paget') {
+    const corticalSeverity: HealthyDeltaSeverity = fracturePercent >= 50 ? 'major' : 'minor';
+    return {
+      referenceAsset,
+      overallDeltaSeverity: 'major',
+      overallDeltaLabel: 'Major Remodeling & Architectural Change',
+      healthyProbabilityPercent,
+      fractureBaselineDeltaPercent,
+      theoreticalOverview:
+        `Compared with the healthy ${getModalitySpec(result.modality).shortLabel} reference, the scan demonstrates accelerated, disorganized bone turnover rather than focal lytic destruction. Instead of the sleek uniform cortex and fine trabecular grid seen in healthy bone, Pagetic remodeling produces widened, coarse, cotton-wool sclerotic bone that looks denser on imaging yet is biomechanically weaker (${fracturePercent}% Fracture Index).`,
+      structuralChanges: [
+        {
+          dimension: 'Cortical Width & Contour',
+          severity: 'major',
+          severityLabel: 'Major Change',
+          uploadedFinding: 'Widened, thickened cortical envelope with irregular expansion (e.g., pelvic brim or bowing deformity).',
+          healthyExpectation: 'Slender, smoothly contoured cortical margin with constant thickness along the diaphysis.',
+          theoreticalMechanism: 'Hyperactive multinucleated osteoclasts followed by chaotic osteoblastic woven bone deposition expand outer bone diameter.',
+        },
+        {
+          dimension: 'Trabecular Pattern ("Cotton-Wool")',
+          severity: 'major',
+          severityLabel: 'Major Change',
+          uploadedFinding: 'Coarse, thickened trabecular striations and patchy mixed lytic–sclerotic radiodensities.',
+          healthyExpectation: 'Delicate, finely spaced trabecular meshwork aligned cleanly along physiological stress trajectories.',
+          theoreticalMechanism: 'Mosaic lamellar-woven cement lines disrupt orderly collagen orientation, producing coarse radiographic bands.',
+        },
+        {
+          dimension: 'Radiomic Texture & Run-Length',
+          severity: radiomicSeverity,
+          severityLabel: radiomicSeverity === 'major' ? 'Major Shift' : 'Minor Shift',
+          uploadedFinding: topShap
+            ? `Primary driver ${topShap.name} (${topShap.value >= 0 ? `+${topShap.value}` : topShap.value}); Healthy class score ${healthyProbabilityPercent}%.`
+            : `Coarse long-run textural elevation; Healthy class score ${healthyProbabilityPercent}%.`,
+          healthyExpectation: 'Balanced spatial intensity distribution without clustered sclerotic patches.',
+          theoreticalMechanism: 'Thickened sclerotic bands lengthen homogeneous gray-level runs (GLRLM) while increasing local contrast.',
+        },
+        {
+          dimension: 'Pathologic Fracture Parameter',
+          severity: corticalSeverity,
+          severityLabel: corticalSeverity === 'major' ? 'Major Risk Elevation' : 'Minor–Moderate Elevation',
+          uploadedFinding: `${fracturePercent}% Fracture Index (${result.fractureRisk.level.toUpperCase()} vulnerability).`,
+          healthyExpectation: `${referenceAsset.baselineFractureRange} baseline structural vulnerability.`,
+          theoreticalMechanism: 'Despite greater overall bone volume, disordered woven collagen lacks the tensile toughness of healthy lamellar bone, predisposing to chalk-stick or insufficiency fractures.',
+        },
+      ],
+    };
+  }
+
+  if (topClass === 'oi') {
+    return {
+      referenceAsset,
+      overallDeltaSeverity: 'major',
+      overallDeltaLabel: 'Major Mineral Density & Cortical Thinning',
+      healthyProbabilityPercent,
+      fractureBaselineDeltaPercent,
+      theoreticalOverview:
+        `Compared with the healthy ${getModalitySpec(result.modality).shortLabel} reference, the scan shows generalized skeletal fragility characterized by diffuse osteopenia, thinned hyperlucent cortices, and gracile shaft geometry. Whereas healthy bone maintains thick mineralized cortical walls and straight load-bearing alignment, defective Type I collagen in OI reduces mineral density and raises Fracture Index to ${fracturePercent}%.`,
+      structuralChanges: [
+        {
+          dimension: 'Cortical Thickness & Tubulation',
+          severity: 'major',
+          severityLabel: 'Major Change',
+          uploadedFinding: 'Generalized cortical thinning, hyperlucent diaphysis, and gracile over-tubulated shaft or angular bowing.',
+          healthyExpectation: 'Thick, bright mineralized cortical walls with straight physiological diaphyseal alignment.',
+          theoreticalMechanism: 'COL1A1/COL1A2 mutations impair Type I collagen triple-helix stability, limiting periosteal apposition and mineral matrix deposition.',
+        },
+        {
+          dimension: 'Trabecular Density & Healing Callus',
+          severity: 'major',
+          severityLabel: 'Major Change',
+          uploadedFinding: 'Diffuse trabecular rarefaction (osteopenia), with possible transverse micro-fracture lines or callus remodeling.',
+          healthyExpectation: 'Dense, continuous trabecular network with uniform mineral radiodensity and no fracture lines.',
+          theoreticalMechanism: 'Reduced bone volume fraction lowers trabecular connectivity, causing brittle failure even under routine physiological loads.',
+        },
+        {
+          dimension: 'Radiomic Intensity & Bone Volume',
+          severity: radiomicSeverity,
+          severityLabel: radiomicSeverity === 'major' ? 'Major Shift' : 'Minor Shift',
+          uploadedFinding: topShap
+            ? `Primary driver ${topShap.name} (${topShap.value >= 0 ? `+${topShap.value}` : topShap.value}); Healthy class score ${healthyProbabilityPercent}%.`
+            : `Reduced mean attenuation and bone volume fraction; Healthy class score ${healthyProbabilityPercent}%.`,
+          healthyExpectation: 'Higher first-order mean mineral intensity and robust Bone Volume Fraction.',
+          theoreticalMechanism: 'Lower volumetric hydroxyapatite mineral density reduces X-ray/CT attenuation relative to healthy skeletal controls.',
+        },
+        {
+          dimension: 'Pathologic Fracture Parameter',
+          severity: fractureSeverity,
+          severityLabel: fractureSeverity === 'major' ? 'Major Risk Elevation' : 'Minor Risk Elevation',
+          uploadedFinding: `${fracturePercent}% Fracture Index (${result.fractureRisk.level.toUpperCase()} vulnerability).`,
+          healthyExpectation: `${referenceAsset.baselineFractureRange} baseline structural vulnerability.`,
+          theoreticalMechanism: 'Thin cortices combined with long-bone bowing create high bending moment arms, multiplying fracture risk under minor trauma.',
+        },
+      ],
+    };
+  }
+
+  // Healthy Skeletal Control case — distinguish fully aligned vs minor borderline variance
+  const hasMinorVariance = healthyProb < 0.78 || fracturePercent >= 22 || Boolean(result.uncertaintyDetail?.oodFlag);
+  return {
+    referenceAsset,
+    overallDeltaSeverity: hasMinorVariance ? 'minor' : 'aligned',
+    overallDeltaLabel: hasMinorVariance ? 'Aligned with Minor Borderline Variance' : 'Aligned with Healthy Baseline',
+    healthyProbabilityPercent,
+    fractureBaselineDeltaPercent,
+    theoreticalOverview: hasMinorVariance
+      ? `Your uploaded scan closely aligns with the healthy ${getModalitySpec(result.modality).shortLabel} reference in cortical continuity and trabecular layout, with only minor borderline variance (Healthy probability ${healthyProbabilityPercent}%, Fracture Index ${fracturePercent}%). No major osteolytic breach, cotton-wool remodeling, or generalized osteopenic bowing is indicated.`
+      : `Your uploaded scan closely matches the healthy ${getModalitySpec(result.modality).shortLabel} reference architecture (Healthy probability ${healthyProbabilityPercent}%, Fracture Index ${fracturePercent}%). Both cortical thickness and trabecular matrix continuity fall within expected physiological ranges without major structural pathology.`,
+    structuralChanges: [
+      {
+        dimension: 'Cortical Margin & Continuity',
+        severity: 'aligned',
+        severityLabel: 'Normal Range',
+        uploadedFinding: 'Continuous, well-demarcated cortical envelope with no focal breach or abnormal widening.',
+        healthyExpectation: 'Uniform dense cortical walls with crisp endosteal margins.',
+        theoreticalMechanism: 'Balanced osteoblastic formation and osteoclastic resorption preserve cortical wall geometry.',
+      },
+      {
+        dimension: 'Trabecular Matrix & Marrow',
+        severity: hasMinorVariance ? 'minor' : 'aligned',
+        severityLabel: hasMinorVariance ? 'Minor Variance' : 'Normal Range',
+        uploadedFinding: hasMinorVariance
+          ? 'Ordered trabecular structure with minor regional intensity variation or projection angle noise.'
+          : 'Ordered compressive and tensile trabecular latticework with homogeneous attenuation.',
+        healthyExpectation: 'Clean, uniformly distributed cancellous lattice without lytic or sclerotic foci.',
+        theoreticalMechanism: 'Intact micro-architectural struts transmit axial and shear forces evenly across the metaphysis and diaphysis.',
+      },
+      {
+        dimension: 'Radiomic Signature',
+        severity: hasMinorVariance ? 'minor' : 'aligned',
+        severityLabel: hasMinorVariance ? 'Minor Shift' : 'Normal Range',
+        uploadedFinding: topShap
+          ? `Top feature ${topShap.name} (${topShap.value >= 0 ? `+${topShap.value}` : topShap.value}); Healthy class score ${healthyProbabilityPercent}%.`
+          : `Healthy class score ${healthyProbabilityPercent}% within expected physiological distribution.`,
+        healthyExpectation: 'High Bone Volume Fraction and steady cortical thickness with low texture entropy.',
+        theoreticalMechanism: 'Homogeneous mineralization keeps gray-level contrast and entropy low compared with pathological lesions.',
+      },
+      {
+        dimension: 'Pathologic Fracture Parameter',
+        severity: fractureSeverity,
+        severityLabel: fractureSeverity === 'aligned' ? 'Low Baseline Risk' : 'Minor Elevation',
+        uploadedFinding: `${fracturePercent}% Fracture Index (${result.fractureRisk.level.toUpperCase()} vulnerability).`,
+        healthyExpectation: `${referenceAsset.baselineFractureRange} baseline structural vulnerability.`,
+        theoreticalMechanism: 'Full cortical ring thickness preserves high bending and torsional moment of inertia under normal loading.',
+      },
+    ],
+  };
 }

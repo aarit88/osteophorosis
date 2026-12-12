@@ -19,6 +19,7 @@ import { FractureGauge } from '../components/FractureGauge';
 import { UncertaintyCard } from '../components/UncertaintyCard';
 import { CounterfactualPanel } from '../components/CounterfactualPanel';
 import { ClinicianFeedbackCard } from '../components/ClinicianFeedbackCard';
+import { HealthyReferenceCompare } from '../components/HealthyReferenceCompare';
 import { TraceableReportModal } from '../components/TraceableReportModal';
 import {
   evaluateAbstentionAdvisory,
@@ -217,6 +218,9 @@ export const Results: React.FC = () => {
           </section>
         </div>
       </div>
+
+      {/* Parallel Healthy Bone Reference Comparison (Visual + Theoretical Minor/Major Changes) */}
+      <HealthyReferenceCompare result={lastResult} />
 
       {/* Quantitative Radiomics (SHAP) & Uncertainty Quantification */}
       <div className="grid gap-6 lg:grid-cols-2">
