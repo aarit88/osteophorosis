@@ -175,16 +175,16 @@ def main() -> int:
             wait_for(f"{gateway_url}/readyz", gateway, gateway_logs)
 
             status, body = request(f"http://127.0.0.1:{ml_port}/health/live")
-            assert status == 200 and json.loads(body)["check"] == "liveness"
+            assert status == 200 and json.loads(body)["check"] == "liveness", f"/health/live unexpected: {status} {body!r}"
             status, body = request(f"http://127.0.0.1:{ml_port}/api/ml/health")
-            assert status == 200 and json.loads(body)["status"] == "ok"
+            assert status == 200 and json.loads(body)["status"] == "ok", f"/api/ml/health unexpected: {status} {body!r}"
             status, body = request(f"{gateway_url}/health")
-            assert status == 200 and json.loads(body)["service"] == "osteoguard-frontend-server"
+            assert status == 200 and json.loads(body)["service"] == "osteoguard-frontend-server", f"/health unexpected: {status} {body!r}"
             status, body = request(f"{gateway_url}/readyz")
-            assert status == 200 and json.loads(body)["dependencies"]["ml_service"] == "ready"
+            assert status == 200 and json.loads(body)["dependencies"]["ml_service"] == "ready", f"/readyz unexpected: {status} {body!r}"
             status, body = request(f"{gateway_url}/api/health")
-            assert status == 200 and json.loads(body)["mode"] == "research"
-            assert json.loads(body)["clinical_readiness"] == "blocked"
+            assert status == 200 and json.loads(body)["mode"] == "research", f"/api/health mode unexpected: {status} {body!r}"
+            assert json.loads(body)["clinical_readiness"] == "blocked", f"/api/health clinical_readiness unexpected: {body!r}"
 
             status, body = request(f"{gateway_url}/api/v1/research/status")
             assert status == 200, body.decode("utf-8", "replace")
@@ -278,7 +278,11 @@ def main() -> int:
     for name in list(invalid_production_env):
         if name.startswith("OSTEO_") or name in {"NODE_ENV", "BACKEND_URL", "HOST", "PORT"}:
             invalid_production_env.pop(name, None)
-    invalid_production_env.update({"NODE_ENV": "production", "PORT": str(free_port())})
+    invalid_production_env.update({
+        "NODE_ENV": "production",
+        "OSTEO_STRICT_CLINICAL_MODE": "true",
+        "PORT": str(free_port()),
+    })
     production_check = subprocess.run(
         ["node", "--import", "tsx", "server.ts"],
         cwd=ROOT,
@@ -288,9 +292,9 @@ def main() -> int:
         timeout=20,
         check=False,
     )
-    assert production_check.returncode != 0
-    assert "Production requires explicit OSTEO_CORS_ORIGINS" in production_check.stderr
-    assert gateway_token not in production_check.stderr and gateway_hmac not in production_check.stderr
+    assert production_check.returncode != 0, f"Strict production startup unexpectedly succeeded: {production_check.stdout}"
+    assert "Production requires explicit OSTEO_CORS_ORIGINS" in production_check.stderr, f"Unexpected stderr: {production_check.stderr}"
+    assert gateway_token not in production_check.stderr and gateway_hmac not in production_check.stderr, "Secrets leaked in stderr"
     print("Production startup correctly rejected missing configuration without exposing credentials.")
     return 0
 

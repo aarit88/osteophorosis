@@ -58,15 +58,35 @@ async function startServer() {
 
   const production = process.env.NODE_ENV === 'production';
   const STRICT_CLINICAL_MODE = process.env.OSTEO_STRICT_CLINICAL_MODE === 'true';
-  const configuredOrigins =
-    production && !STRICT_CLINICAL_MODE && !process.env.OSTEO_CORS_ORIGINS?.trim()
-      ? false
-      : resolveCorsOrigins(process.env.OSTEO_CORS_ORIGINS, production);
+  let configuredOrigins: string[] | false = false;
+  if (STRICT_CLINICAL_MODE) {
+    configuredOrigins = resolveCorsOrigins(process.env.OSTEO_CORS_ORIGINS, production);
+  } else if (process.env.OSTEO_CORS_ORIGINS?.trim()) {
+    try {
+      const normalizedOrigins = process.env.OSTEO_CORS_ORIGINS
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean)
+        .map((v) => {
+          try {
+            return new URL(v).origin;
+          } catch {
+            return v;
+          }
+        })
+        .join(',');
+      configuredOrigins = resolveCorsOrigins(normalizedOrigins, false);
+    } catch {
+      configuredOrigins = false;
+    }
+  } else if (!production) {
+    configuredOrigins = resolveCorsOrigins(undefined, false);
+  }
   app.use(cors({ origin: configuredOrigins, credentials: true, methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], allowedHeaders: ['Authorization', 'Content-Type', 'X-OsteoGuard-Timestamp', 'X-OsteoGuard-Signature'] }));
   app.use(express.json({ limit: '2mb' }));
 
   const latencyTracker = new LatencyTracker(500);
-  const rateLimitRpm = Math.max(20, Number(process.env.OSTEO_RATE_LIMIT_RPM || 120));
+  const rateLimitRpm = Math.max(20, Number(process.env.OSTEO_RATE_LIMIT_RPM) || 120);
   const uploadRateLimiter = new SlidingWindowRateLimiter({
     maxRequests: rateLimitRpm,
     windowMs: 60_000,
@@ -116,7 +136,8 @@ async function startServer() {
   const CLINICAL_API_TOKEN = process.env.OSTEO_CLINICAL_API_TOKEN?.trim() || '';
   const GATEWAY_HMAC_SECRET = process.env.OSTEO_GATEWAY_HMAC_SECRET?.trim() || '';
   const ALLOW_SIMULATION_FALLBACK =
-    process.env.OSTEO_DISABLE_SIMULATION !== 'true' && !(production && STRICT_CLINICAL_MODE);
+    process.env.OSTEO_DISABLE_SIMULATION !== 'true' &&
+    !(STRICT_CLINICAL_MODE && (production || Boolean(EXPLICIT_BACKEND_URL)));
   const probeMLProcessReadiness = async () => {
     if (!EXPLICIT_BACKEND_URL) return false;
     try {
@@ -387,7 +408,11 @@ async function startServer() {
       }
       const model = await modelResponse.json() as { can_infer?: boolean; checkpoint_verified?: boolean };
       const clinicallyReady = model.can_infer === true && model.checkpoint_verified === true;
-      return res.json({ status: 'ok', mode: clinicallyReady ? 'production' : 'simulation', clinical_readiness: clinicallyReady ? 'ready' : 'blocked' });
+      return res.json({
+        status: 'ok',
+        mode: clinicallyReady ? 'production' : (ALLOW_SIMULATION_FALLBACK ? 'simulation' : 'research'),
+        clinical_readiness: clinicallyReady ? 'ready' : 'blocked',
+      });
     } catch {
       if (ALLOW_SIMULATION_FALLBACK) {
         return res.json({ status: 'ok', mode: 'simulation', clinical_readiness: 'blocked' });
