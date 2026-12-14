@@ -1,21 +1,21 @@
-FROM node:20-bookworm-slim AS build
+FROM node:22-bookworm-slim AS build
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci
+COPY package*.json ./
+RUN npm install
 COPY . .
 ARG VITE_API_BASE_URL=
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
 RUN npm run build && npm prune --omit=dev
 
-FROM node:20-bookworm-slim AS runtime
+FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \
     HOME=/tmp
 WORKDIR /app
-COPY --from=build --chown=node:node /app/package.json /app/package-lock.json ./
+COPY --from=build --chown=node:node /app/package*.json ./
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
-COPY --from=build --chown=node:node /app/server.ts /app/security.ts /app/security-policy.ts /app/research-api.ts /app/clinical-readiness.ts /app/dataset-governance.ts ./
+COPY --from=build --chown=node:node /app/server.ts /app/security.ts /app/security-policy.ts /app/research-api.ts /app/clinical-readiness.ts /app/clinical-scalability.ts /app/dataset-governance.ts ./
 COPY --from=build --chown=node:node /app/mock-server/simulation.js ./mock-server/simulation.js
 COPY --from=build --chown=node:node /app/openapi.yaml ./openapi.yaml
 COPY --from=build --chown=node:node /app/dist ./dist

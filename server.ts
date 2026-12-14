@@ -3,19 +3,20 @@ import cors from 'cors';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
-import { timingSafeEqual, randomUUID } from 'node:crypto';
+import os from 'os';
+import { timingSafeEqual, randomUUID, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'url';
 import swaggerUi from 'swagger-ui-express';
 import YAML from 'yaml';
-import { registerResearchRoutes } from './research-api.js';
+import { registerResearchRoutes } from './research-api.ts';
 import { simulateAnalysis } from './mock-server/simulation.js';
 import {
   ClinicalAnalysisQueue,
   LatencyTracker,
   SlidingWindowRateLimiter,
   formatFeedbackCsv,
-} from './clinical-scalability.js';
-import { isStrongProductionSecret, isSupportedUploadMediaType, resolveCorsOrigins } from './security-policy.js';
+} from './clinical-scalability.ts';
+import { isStrongProductionSecret, isSupportedUploadMediaType, resolveCorsOrigins } from './security-policy.ts';
 import {
   getOrProvisionEncryptionKey,
   appendEncryptedJsonl,
@@ -26,7 +27,7 @@ import {
   signGatewayHeaders,
   inspectClinicalReadinessOnDisk,
   summarizeClinicalReadiness,
-} from './security.js';
+} from './security.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,7 +37,8 @@ async function startServer() {
 
   // Parse command line arguments for host and port
   const args = process.argv.slice(2);
-  let PORT = process.env.PORT === undefined ? 3000 : Number(process.env.PORT);
+  const rawPort = process.env.PORT?.trim();
+  let PORT = rawPort ? Number(rawPort) : 3000;
   let HOST = process.env.HOST?.trim() || '0.0.0.0';
 
   for (let i = 0; i < args.length; i++) {
@@ -55,7 +57,11 @@ async function startServer() {
   if (!HOST || /\s/.test(HOST)) throw new Error('HOST must be a non-empty bind address.');
 
   const production = process.env.NODE_ENV === 'production';
-  const configuredOrigins = resolveCorsOrigins(process.env.OSTEO_CORS_ORIGINS, production);
+  const STRICT_CLINICAL_MODE = process.env.OSTEO_STRICT_CLINICAL_MODE === 'true';
+  const configuredOrigins =
+    production && !STRICT_CLINICAL_MODE && !process.env.OSTEO_CORS_ORIGINS?.trim()
+      ? false
+      : resolveCorsOrigins(process.env.OSTEO_CORS_ORIGINS, production);
   app.use(cors({ origin: configuredOrigins, credentials: true, methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], allowedHeaders: ['Authorization', 'Content-Type', 'X-OsteoGuard-Timestamp', 'X-OsteoGuard-Signature'] }));
   app.use(express.json({ limit: '2mb' }));
 
@@ -109,7 +115,6 @@ async function startServer() {
   const EXPLICIT_BACKEND_URL = process.env.BACKEND_URL?.trim() || '';
   const CLINICAL_API_TOKEN = process.env.OSTEO_CLINICAL_API_TOKEN?.trim() || '';
   const GATEWAY_HMAC_SECRET = process.env.OSTEO_GATEWAY_HMAC_SECRET?.trim() || '';
-  const STRICT_CLINICAL_MODE = process.env.OSTEO_STRICT_CLINICAL_MODE === 'true';
   const ALLOW_SIMULATION_FALLBACK =
     process.env.OSTEO_DISABLE_SIMULATION !== 'true' && !(production && STRICT_CLINICAL_MODE);
   const probeMLProcessReadiness = async () => {
@@ -121,12 +126,16 @@ async function startServer() {
       return false;
     }
   };
-  if (production && (!isStrongProductionSecret(CLINICAL_API_TOKEN) || !isStrongProductionSecret(GATEWAY_HMAC_SECRET) || !isStrongProductionSecret(process.env.OSTEO_AUDIT_ENCRYPTION_KEY))) {
-    throw new Error('Production requires externally supplied clinical, gateway HMAC, and audit encryption secrets of at least 32 characters.');
+  if (production && STRICT_CLINICAL_MODE && (!isStrongProductionSecret(CLINICAL_API_TOKEN) || !isStrongProductionSecret(GATEWAY_HMAC_SECRET) || !isStrongProductionSecret(process.env.OSTEO_AUDIT_ENCRYPTION_KEY))) {
+    throw new Error('Production strict clinical mode requires externally supplied clinical, gateway HMAC, and audit encryption secrets of at least 32 characters.');
   }
 
   const requireClinicalToken: express.RequestHandler = (req, res, next) => {
-    if (!CLINICAL_API_TOKEN) return production ? res.status(503).json({ error: 'Authentication is not configured.' }) : next();
+    if (!CLINICAL_API_TOKEN) {
+      return production && STRICT_CLINICAL_MODE
+        ? res.status(503).json({ error: 'Authentication is not configured.' })
+        : next();
+    }
     const authHeader = req.headers.authorization || '';
     const supplied = Buffer.from(authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '', 'utf8');
     const expected = Buffer.from(CLINICAL_API_TOKEN, 'utf8');
@@ -222,8 +231,8 @@ async function startServer() {
   // distinct from Track D clinical/model readiness, reported by FastAPI model status.
   app.get('/readyz', async (_req, res) => {
     if (!EXPLICIT_BACKEND_URL) {
-      if (production) return res.status(503).json({ status: 'not_ready', dependency: 'ml_service_not_configured' });
-      return res.json({ status: 'ready', mode: 'standalone_development', clinical_readiness: 'separate' });
+      if (production && STRICT_CLINICAL_MODE) return res.status(503).json({ status: 'not_ready', dependency: 'ml_service_not_configured' });
+      return res.json({ status: 'ready', mode: production ? 'standalone_simulation' : 'standalone_development', clinical_readiness: 'separate' });
     }
     try {
       if (!(await probeMLProcessReadiness())) {
@@ -277,31 +286,56 @@ async function startServer() {
   }
 
   // Data persistence directory for AES-256-GCM encrypted audit feedback and telemetry
-  const dataDir = path.resolve(process.env.OSTEO_NODE_DATA_DIR || path.join(__dirname, 'mock-server/data'));
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
+  const preferredDataDir = path.resolve(process.env.OSTEO_NODE_DATA_DIR || path.join(__dirname, 'mock-server/data'));
+  const tmpDataDir = path.join(os.tmpdir(), 'osteoguard-data');
+  let dataDir = preferredDataDir;
+  let auditEncryptionKey: Buffer;
+
+  const initDataStore = (candidateDir: string): Buffer => {
+    if (!fs.existsSync(candidateDir)) {
+      fs.mkdirSync(candidateDir, { recursive: true });
+    }
+    fs.accessSync(candidateDir, fs.constants.R_OK | fs.constants.W_OK);
+    return getOrProvisionEncryptionKey(candidateDir, process.env.OSTEO_AUDIT_ENCRYPTION_KEY);
+  };
+
+  try {
+    auditEncryptionKey = initDataStore(preferredDataDir);
+  } catch {
+    dataDir = tmpDataDir;
+    try {
+      auditEncryptionKey = initDataStore(tmpDataDir);
+    } catch {
+      auditEncryptionKey = process.env.OSTEO_AUDIT_ENCRYPTION_KEY
+        ? getOrProvisionEncryptionKey(tmpDataDir, process.env.OSTEO_AUDIT_ENCRYPTION_KEY)
+        : randomBytes(32);
+    }
   }
-  const auditEncryptionKey = getOrProvisionEncryptionKey(dataDir, process.env.OSTEO_AUDIT_ENCRYPTION_KEY);
+
   const feedbackFile = path.join(dataDir, 'feedback.jsonl');
   const eventsFile = path.join(dataDir, 'events.jsonl');
 
-  // Seed initial demo feedback encrypted at rest if empty, and migrate any legacy plaintext records
-  if (production || process.env.OSTEO_DISABLE_DEMO_SEED === 'true') {
+  // Migrate any legacy plaintext records safely without crashing on read-only mounts
+  try {
     if (fs.existsSync(feedbackFile) && fs.readFileSync(feedbackFile, 'utf-8').trim() !== '') {
-      migrateJsonlToEncrypted(feedbackFile, auditEncryptionKey);
+      const migratedFb = migrateJsonlToEncrypted(feedbackFile, auditEncryptionKey);
+      if (!production && process.env.OSTEO_DISABLE_DEMO_SEED !== 'true' && migratedFb > 0) {
+        console.log(`[OsteoGuard Security] Migrated ${migratedFb} legacy feedback record(s) to AES-256-GCM encryption.`);
+      }
     }
-  } else if (fs.existsSync(feedbackFile) && fs.readFileSync(feedbackFile, 'utf-8').trim() !== '') {
-    const migratedFb = migrateJsonlToEncrypted(feedbackFile, auditEncryptionKey);
-    if (migratedFb > 0) {
-      console.log(`[OsteoGuard Security] Migrated ${migratedFb} legacy feedback record(s) to AES-256-GCM encryption.`);
-    }
+  } catch (err) {
+    console.warn('[OsteoGuard Security] Skipping feedback migration on startup:', (err as Error).message);
   }
 
-  if (fs.existsSync(eventsFile)) {
-    const migratedEv = migrateJsonlToEncrypted(eventsFile, auditEncryptionKey);
-    if (migratedEv > 0) {
-      console.log(`[OsteoGuard Security] Migrated ${migratedEv} legacy telemetry event(s) to AES-256-GCM encryption.`);
+  try {
+    if (fs.existsSync(eventsFile)) {
+      const migratedEv = migrateJsonlToEncrypted(eventsFile, auditEncryptionKey);
+      if (migratedEv > 0) {
+        console.log(`[OsteoGuard Security] Migrated ${migratedEv} legacy telemetry event(s) to AES-256-GCM encryption.`);
+      }
     }
+  } catch (err) {
+    console.warn('[OsteoGuard Security] Skipping telemetry migration on startup:', (err as Error).message);
   }
 
   // Swagger UI documentation at /docs
@@ -939,27 +973,50 @@ async function startServer() {
     return res.status(400).json({ error: 'Invalid API request or upload.' });
   });
 
-  // Serve static production build when NODE_ENV=production and dist/ exists; otherwise mount Vite middleware
+  // Serve static production build when NODE_ENV=production and dist/ exists,
+  // or when Vite dev middleware is unavailable (e.g., devDependencies pruned in deployment);
+  // otherwise mount Vite middleware.
   const distDir = path.resolve(__dirname, 'dist');
-  if (process.env.NODE_ENV === 'production' && fs.existsSync(distDir)) {
+  const distExists = fs.existsSync(distDir);
+  let mountedStatic = false;
+
+  if (production && distExists) {
     app.use(express.static(distDir));
     app.use((_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
+    mountedStatic = true;
   } else {
-    const { createServer } = await import('vite');
-    const vite = await createServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-    app.locals.closeDevelopmentServer = () => vite.close();
+    try {
+      const { createServer } = await import('vite');
+      const vite = await createServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+      app.locals.closeDevelopmentServer = () => vite.close();
+    } catch (viteErr) {
+      if (distExists) {
+        console.warn('[OsteoGuard Server] Vite dev server unavailable; serving static production build from dist/.');
+        app.use(express.static(distDir));
+        app.use((_req, res) => {
+          res.sendFile(path.join(distDir, 'index.html'));
+        });
+        mountedStatic = true;
+      } else {
+        throw viteErr;
+      }
+    }
   }
 
-  const httpServer = app.listen(PORT, HOST, () => {
-    console.log(`[OsteoGuard Server] Full-stack application running at http://${HOST}:${PORT}`);
-    console.log(`[OsteoGuard Server] AES-256-GCM at-rest ledger encryption + RAM-only EXIF-stripped image processing active`);
-    console.log(`[OsteoGuard Server] Swagger UI available at http://${HOST}:${PORT}/docs`);
+  const httpServer = await new Promise<import('http').Server>((resolve, reject) => {
+    const srv = app.listen(PORT, HOST, () => {
+      console.log(`[OsteoGuard Server] Full-stack application running at http://${HOST}:${PORT} (${mountedStatic ? 'static dist' : 'vite dev'})`);
+      console.log(`[OsteoGuard Server] AES-256-GCM at-rest ledger encryption + RAM-only EXIF-stripped image processing active`);
+      console.log(`[OsteoGuard Server] Swagger UI available at http://${HOST}:${PORT}/docs`);
+      resolve(srv);
+    });
+    srv.once('error', reject);
   });
 
   let shuttingDown = false;

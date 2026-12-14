@@ -10,14 +10,14 @@ import {
   buildFourClassGateResponse,
   buildDynamicCohortList,
   getTrackDDatasetReadiness,
-} from './clinical-readiness.js';
+} from './clinical-readiness.ts';
 import {
   getDatasetSourcesResponse,
   getDatasetAcquisitionStatusResponse,
   getDatasetGovernanceStatusResponse,
   getCohortPlanningResponse,
   validateWorkflowTransitionRequest,
-} from './dataset-governance.js';
+} from './dataset-governance.ts';
 
 const __researchFilename = fileURLToPath(import.meta.url);
 const __researchDirname = path.dirname(__researchFilename);

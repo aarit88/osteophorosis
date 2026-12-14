@@ -8,7 +8,7 @@ import {
   buildTrackDPayload,
   buildFourClassGateResponse,
   buildDynamicCohortList,
-} from './clinical-readiness.js';
+} from './clinical-readiness.ts';
 
 function withTempWorkspace(fn: (rootDir: string) => void) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'osteoguard-readiness-'));
@@ -198,7 +198,7 @@ test('multi-fold .pth checkpoints resolve exact summary checkpoint_filename', ()
 });
 
 test('getTrackDDatasetReadiness returns 0 counts and NOT_AVAILABLE on empty workspace', async () => {
-  const { getTrackDDatasetReadiness } = await import('./clinical-readiness.js');
+  const { getTrackDDatasetReadiness } = await import('./clinical-readiness.ts');
   withTempWorkspace((rootDir) => {
     const readiness = getTrackDDatasetReadiness(rootDir);
     assert.equal(readiness.readiness_status, 'NOT_AVAILABLE');
@@ -221,7 +221,7 @@ test('getTrackDDatasetReadiness returns 0 counts and NOT_AVAILABLE on empty work
 });
 
 test('getTrackDDatasetReadiness detects modality-separated raw files and stays BLOCKED without intake clearance', async () => {
-  const { getTrackDDatasetReadiness } = await import('./clinical-readiness.js');
+  const { getTrackDDatasetReadiness } = await import('./clinical-readiness.ts');
   withTempWorkspace((rootDir) => {
     const modDir = path.join(rootDir, 'ml_service', 'data', 'raw', 'xray', 'metastasis');
     fs.mkdirSync(modDir, { recursive: true });

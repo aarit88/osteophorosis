@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { inspectClinicalReadinessOnDisk, type ClinicalDiskReadiness } from './security.js';
+import { inspectClinicalReadinessOnDisk, type ClinicalDiskReadiness } from './security.ts';
 
 export type TrackDState = 'BLOCKED' | 'READY_FOR_TRAINING' | 'TRAINED_VERIFIED';
 

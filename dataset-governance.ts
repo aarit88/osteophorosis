@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { getTrackDDatasetReadiness } from './clinical-readiness.js';
+import { getTrackDDatasetReadiness } from './clinical-readiness.ts';
 
 export type AcquisitionStatusType =
   | 'NOT_RESEARCHED'
