@@ -1,0 +1,32 @@
+# Exclude Python ML training/service dependencies (PyTorch/CUDA ~5.8 GB) from Vercel
+# so Vercel builds the Vite SPA + lightweight Node.js Express API only.
+pyproject.toml
+requirements.txt
+requirements-dev.txt
+requirements-gpu.txt
+requirements-gpu-lock.txt
+setup.py
+ml_service/
+osteoguard/
+tests_ml/
+tests/
+e2e/
+docs/
+scripts/
+.github/
+Dockerfile
+Dockerfile.ml-service
+compose.yaml
+compose.production.yaml
+playwright.config.ts
+vitest.config.ts
+*.test.ts
+*.pt
+*.pth
+*.onnx
+*.ckpt
+*.safetensors
+ml_artifacts/**/*.csv
+.playwright-browsers/
+test-results/
+playwright-report/

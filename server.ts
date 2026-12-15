@@ -32,29 +32,8 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-async function startServer() {
+export async function createGatewayApp(): Promise<express.Express> {
   const app = express();
-
-  // Parse command line arguments for host and port
-  const args = process.argv.slice(2);
-  const rawPort = process.env.PORT?.trim();
-  let PORT = rawPort ? Number(rawPort) : 3000;
-  let HOST = process.env.HOST?.trim() || '0.0.0.0';
-
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--port' && args[i + 1]) {
-      PORT = Number(args[i + 1]);
-      i++;
-    } else if (args[i] === '--host' && args[i + 1]) {
-      HOST = args[i + 1];
-      i++;
-    }
-  }
-
-  if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
-    throw new Error('PORT must be an integer between 1 and 65535.');
-  }
-  if (!HOST || /\s/.test(HOST)) throw new Error('HOST must be a non-empty bind address.');
 
   const production = process.env.NODE_ENV === 'production';
   const STRICT_CLINICAL_MODE = process.env.OSTEO_STRICT_CLINICAL_MODE === 'true';
@@ -998,6 +977,34 @@ async function startServer() {
     return res.status(400).json({ error: 'Invalid API request or upload.' });
   });
 
+  return app;
+}
+
+async function startServer() {
+  // Parse command line arguments for host and port
+  const args = process.argv.slice(2);
+  const rawPort = process.env.PORT?.trim();
+  let PORT = rawPort ? Number(rawPort) : 3000;
+  let HOST = process.env.HOST?.trim() || '0.0.0.0';
+
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--port' && args[i + 1]) {
+      PORT = Number(args[i + 1]);
+      i++;
+    } else if (args[i] === '--host' && args[i + 1]) {
+      HOST = args[i + 1];
+      i++;
+    }
+  }
+
+  if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+    throw new Error('PORT must be an integer between 1 and 65535.');
+  }
+  if (!HOST || /\s/.test(HOST)) throw new Error('HOST must be a non-empty bind address.');
+
+  const app = await createGatewayApp();
+  const production = process.env.NODE_ENV === 'production';
+
   // Serve static production build when NODE_ENV=production and dist/ exists,
   // or when Vite dev middleware is unavailable (e.g., devDependencies pruned in deployment);
   // otherwise mount Vite middleware.
@@ -1013,7 +1020,8 @@ async function startServer() {
     mountedStatic = true;
   } else {
     try {
-      const { createServer } = await import('vite');
+      const vitePkg = 'vite';
+      const { createServer } = await import(/* @vite-ignore */ vitePkg);
       const vite = await createServer({
         server: { middlewareMode: true },
         appType: 'spa',
@@ -1063,7 +1071,19 @@ async function startServer() {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start unified server:', err);
-  process.exit(1);
-});
+const isMainEntry = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return path.resolve(entry) === path.resolve(__filename);
+  } catch {
+    return entry.endsWith('server.ts');
+  }
+})();
+
+if (isMainEntry) {
+  startServer().catch((err) => {
+    console.error('Failed to start unified server:', err);
+    process.exit(1);
+  });
+}
