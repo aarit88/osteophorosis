@@ -9,7 +9,7 @@
       "functions": {
         "api/**/*.ts": {
           "maxDuration": 30,
-          "excludeFiles": "{ml_service/app/**,ml_service/config/**,ml_service/datasets/**,ml_service/evaluation/**,ml_service/explainability/**,ml_service/fusion/**,ml_service/inference/**,ml_service/models/**,ml_service/preprocessing/**,ml_service/radiomics/**,ml_service/scripts/**,ml_service/segmentation/**,ml_service/tests/**,ml_service/training/**,ml_service/utils/**,ml_service/requirements*.txt,ml_service/__init__.py,osteoguard/**,tests_ml/**,tests/**,e2e/**,docs/**,scripts/**,dist/**,public/**,node_modules/vitest/**,node_modules/playwright/**,node_modules/@playwright/**,node_modules/typescript/**,node_modules/@redocly/**,node_modules/jspdf/**,node_modules/recharts/**,node_modules/framer-motion/**,node_modules/jsdom/**}"
+          "excludeFiles": "{ml_service/{app,models,training,scripts,tests}/**,osteoguard/**,tests*/**,e2e/**,docs/**,scripts/**,dist/**,public/**,node_modules/{vitest,playwright,@playwright,typescript,jsdom}/**}"
         }
       }
     }
